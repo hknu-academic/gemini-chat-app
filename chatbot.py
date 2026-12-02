@@ -13,7 +13,7 @@
 """
 
 import streamlit as st
-from google import genai
+import anthropic
 import pandas as pd
 from streamlit_option_menu import option_menu
 from datetime import datetime, timezone, timedelta
@@ -127,13 +127,62 @@ except ImportError:
         SEMANTIC_ROUTER_AVAILABLE = False
         SEMANTIC_ROUTER_VERSION = None
 
-# Gemini API 설정
-GEMINI_API_KEY = st.secrets["GEMINI_API_KEY"]
-if not GEMINI_API_KEY:
-    st.error("⚠️ GEMINI_API_KEY가 설정되지 않았습니다!")
+# ============================================================
+# 🤖 타임리AI API (Claude) 설정
+#   - 기존 client.models.generate_content(...) 호출 코드는 그대로 두고
+#     아래 어댑터가 Claude(Anthropic Messages API)로 연결해 준다.
+#   - GEMINI_API_KEY 는 Semantic Router 임베딩 전용으로만 사용한다.
+# ============================================================
+TIMELY_API_KEY = st.secrets.get["TIMELY_API_KEY"]
+if not TIMELY_API_KEY: 
+    st.error("⚠️ TIMELY_API_KEY가 설정되지 않았습니다!")
     st.stop()
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+TIMELY_CLAUDE_BASE_URL = st.secrets.get(
+    "TIMELY_CLAUDE_BASE_URL",
+    "https://hello.timelyai.io/api/v2/chat/direct/anthropic",   # 끝에 /v1 붙이지 않음
+)
+MODEL_MAIN = st.secrets.get("CLAUDE_MODEL_MAIN", "claude-sonnet-5-5")   # 답변 생성용
+MODEL_FAST = st.secrets.get("CLAUDE_MODEL_FAST", "claude-haiku-4-5")    # 의도 분류·질문 보완용
+
+_anthropic_client = anthropic.Anthropic(
+    base_url=TIMELY_CLAUDE_BASE_URL,
+    api_key=TIMELY_API_KEY,
+    timeout=40.0,
+    max_retries=2,
+)
+
+
+class _LLMResponse:
+    def __init__(self, text):
+        self.text = text
+
+
+class _LLMModels:
+    """genai 의 client.models.generate_content 와 같은 모양으로 Claude 를 호출"""
+
+    def generate_content(self, model=None, contents="", config=None):
+        config = config or {}
+        max_tokens = int(config.get('max_output_tokens', 1000))
+        kwargs = dict(
+            # 짧은 작업(분류·질문 보완, 100토큰 이하)은 Haiku, 나머지는 Sonnet
+            model=MODEL_FAST if max_tokens <= 100 else MODEL_MAIN,
+            max_tokens=max_tokens,
+            temperature=min(float(config.get('temperature', 0.3)), 1.0),
+            messages=[{"role": "user", "content": str(contents)}],
+        )
+        if config.get('system_instruction'):
+            kwargs['system'] = config['system_instruction']
+        resp = _anthropic_client.messages.create(**kwargs)
+        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+        return _LLMResponse(text)
+
+
+class _LLMClient:
+    models = _LLMModels()
+
+
+client = _LLMClient()
 
 
 # ============================================================
@@ -3586,11 +3635,18 @@ def generate_ai_response(user_input, chat_history, data_dict):
                 if keyword_match:
                     related_faqs.append(row)
     
+        # 키워드 매칭이 없으면 질문에 언급된 제도의 FAQ를 근거로 제공
+        if not related_faqs:
+            for _, row in faq_df.iterrows():
+                program = str(row.get('program', '')).replace(' ', '')
+                if program and program in user_clean:
+                    related_faqs.append(row)
+
         # FAQ 컨텍스트 생성
         faq_context = ""
         if related_faqs:
             faq_context = "\n\n[참고 FAQ 정보]\n"
-            for faq in related_faqs[:3]:
+            for faq in related_faqs[:8]:
                 faq_context += f"""
     **{faq.get('program', '')} - {faq.get('intent', '')}**
     {faq.get('answer', '')}
@@ -3605,7 +3661,7 @@ def generate_ai_response(user_input, chat_history, data_dict):
             for prog_name, prog_info in programs.items():
                 context_parts.append(f"[{prog_name}]\n- 설명: {prog_info.get('description', '')}\n- 이수학점: {prog_info.get('credits_multi', '')}\n- 신청자격: {prog_info.get('qualification', '')}")
     
-        context = "\n\n".join(context_parts[:5])
+        context = "\n\n".join(context_parts)
     
         # AI 프롬프트
         prompt = f"""당신은 한경국립대학교 다전공 안내 AI챗봇입니다.
@@ -3632,6 +3688,8 @@ def generate_ai_response(user_input, chat_history, data_dict):
 5. 이모지 적절히 사용 (📅, 📋, ✅ 등)
 6. 학사공지 확인 안내: {ACADEMIC_NOTICE_URL}
 7. URL은 마크다운 볼드(**나 __)로 감싸지 말고 그대로 작성
+8. 질문과 직접 관련된 내용만 골라 답하고, 관련 없는 정보는 넣지 않기
+9. 마크다운 서식(#, **, 표, 번호 목록 기호)은 쓰지 말고 일반 문장·이모지·줄바꿈으로만 작성
 """
         
         response = client.models.generate_content(
@@ -3643,12 +3701,12 @@ def generate_ai_response(user_input, chat_history, data_dict):
         ai_response = response.text.strip()
         
         # 🔧 수정: 더 엄격한 답변 검증
-        failure_keywords = ['잘 모르겠', '확인할 수 없', '정보가 없습니다', '알 수 없', '찾을 수 없']
+        failure_keywords = ['잘 모르겠', '확인할 수 없', '정보가 없습니다']
         is_failed = len(ai_response) < 10 or any(kw in ai_response for kw in failure_keywords)
         
         # 🔧 추가: AI가 엉뚱한 전공명을 생성했는지 검증
         # 응답에 질문에 없는 전공명이 있으면 실패로 처리
-        suspicious_patterns = ['기계공학', '전자공학', '컴퓨터공학', '화학공학', '토목공학']
+        suspicious_patterns = []  # Claude 교체 후 하드코딩 차단 비활성화
         for pattern in suspicious_patterns:
             if pattern in ai_response and pattern not in user_input:
                 debug_print(f"[DEBUG] ⚠️ AI가 엉뚱한 전공 '{pattern}' 생성 - 차단")
@@ -3690,7 +3748,7 @@ def generate_ai_response(user_input, chat_history, data_dict):
         
         formatted_response = f"""
 <div style="background: linear-gradient(135deg, #667eea15 0%, #764ba215 100%); border-left: 4px solid #667eea; border-radius: 12px; padding: 16px; margin: 12px 0;">
-    {ai_response}
+    {ai_response.replace(chr(10), '<br>')}
 </div>
 """
         formatted_response += create_contact_box()
@@ -4264,7 +4322,7 @@ def main():
         st.markdown("""
         <div style="text-align: left; padding: 8px 0;">
             <p style="color: #999; font-size: 0.7rem; margin: 0 0 4px 0;">
-                ⚡ Powered by <strong>Gemini 2.0</strong>
+                ⚡ Powered by <strong>Claude</strong>
             </p>
         """, unsafe_allow_html=True)
         
