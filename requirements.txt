@@ -3,10 +3,8 @@ pandas
 openpyxl
 PyYAML
 streamlit-option-menu
-google-genai
 google-generativeai
-semantic-router
-gspread
-google-auth
 google-auth-oauthlib
 google-auth-httplib2
+anthropic
+pymupdf==1.26.7
