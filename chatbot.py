@@ -133,7 +133,7 @@ except ImportError:
 #     아래 어댑터가 Claude(Anthropic Messages API)로 연결해 준다.
 #   - GEMINI_API_KEY 는 Semantic Router 임베딩 전용으로만 사용한다.
 # ============================================================
-TIMELY_API_KEY = st.secrets.get["TIMELY_API_KEY"]
+TIMELY_API_KEY = st.secrets.get("TIMELY_API_KEY", "")
 if not TIMELY_API_KEY: 
     st.error("⚠️ TIMELY_API_KEY가 설정되지 않았습니다!")
     st.stop()
