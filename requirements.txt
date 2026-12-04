@@ -7,4 +7,5 @@ google-generativeai
 google-auth-oauthlib
 google-auth-httplib2
 anthropic
+gspread
 pymupdf==1.26.7
