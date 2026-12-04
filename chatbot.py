@@ -173,6 +173,7 @@ class _LLMModels:
         )
         if config.get('system_instruction'):
             kwargs['system'] = config['system_instruction']
+        kwargs.pop('temperature', None)
         resp = _anthropic_client.messages.create(**kwargs)
         text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         return _LLMResponse(text)
