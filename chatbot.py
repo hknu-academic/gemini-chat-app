@@ -3503,7 +3503,8 @@ def generate_ai_response(user_input, chat_history, data_dict):
     # FAQ 키워드 매칭 실패 시, 프로그램 + 의도 키워드로 직접 FAQ를 찾음
     # (프로그램명과 의도 키워드 사이에 다른 텍스트가 있어 키워드 매칭이 안 되는 경우)
     if program_type:
-        _non_apply_context = ['표기', '유지', '도움', '불이익', '처리', '미달', '인정', '취업']
+        _non_apply_context = ['표기', '유지', '도움', '불이익', '처리', '미달', '인정', '취업'
+                              '몇번', '몇개', '몇회', '횟수', '최대', '온라인', '수기']
         _skip_step_5_5 = any(nac in user_clean for nac in _non_apply_context)
         _intent_kw_map = {
             'APPLY_QUALIFICATION': ['자격', '조건', '대상', '기준', '가능', '돼', '되나', '될까', '할수있', '할수있나', '가능해', '가능한가', '가능하나', '되는지', '아무나', '할수있어'],
