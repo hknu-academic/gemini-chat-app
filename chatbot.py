@@ -133,24 +133,33 @@ except ImportError:
 #     아래 어댑터가 Claude(Anthropic Messages API)로 연결해 준다.
 #   - GEMINI_API_KEY 는 Semantic Router 임베딩 전용으로만 사용한다.
 # ============================================================
+# 우선순위: ANTHROPIC_API_KEY(Anthropic 공식 API) → 없으면 TIMELY_API_KEY(타임리AI 경유)
+ANTHROPIC_API_KEY = st.secrets.get("ANTHROPIC_API_KEY", "")
 TIMELY_API_KEY = st.secrets.get("TIMELY_API_KEY", "")
-if not TIMELY_API_KEY:
-    st.error("⚠️ TIMELY_API_KEY가 설정되지 않았습니다! (Streamlit Cloud → Settings → Secrets 확인)")
+
+if ANTHROPIC_API_KEY:
+    LLM_API_KEY = ANTHROPIC_API_KEY
+    LLM_BASE_URL = None                      # None = Anthropic 공식 주소(https://api.anthropic.com)
+    LLM_PROVIDER = "Anthropic 공식 API"
+elif TIMELY_API_KEY:
+    LLM_API_KEY = TIMELY_API_KEY
+    LLM_BASE_URL = st.secrets.get(
+        "TIMELY_CLAUDE_BASE_URL",
+        "https://hello.timelyai.io/api/v2/chat/direct/anthropic",   # 끝에 /v1 붙이지 않음
+    )
+    LLM_PROVIDER = "타임리AI"
+else:
+    st.error("⚠️ ANTHROPIC_API_KEY(또는 TIMELY_API_KEY)가 설정되지 않았습니다! (Streamlit Cloud → Settings → Secrets 확인)")
     st.stop()
 
-TIMELY_CLAUDE_BASE_URL = st.secrets.get(
-    "TIMELY_CLAUDE_BASE_URL",
-    "https://hello.timelyai.io/api/v2/chat/direct/anthropic",   # 끝에 /v1 붙이지 않음
-)
+TIMELY_CLAUDE_BASE_URL = LLM_BASE_URL or "https://api.anthropic.com"   # 진단 표시용
 MODEL_MAIN = st.secrets.get("CLAUDE_MODEL_MAIN", "claude-sonnet-4-6")   # 답변 생성용
 MODEL_FAST = st.secrets.get("CLAUDE_MODEL_FAST", "claude-haiku-4-5")    # 의도 분류·질문 보완용
 
-_anthropic_client = anthropic.Anthropic(
-    base_url=TIMELY_CLAUDE_BASE_URL,
-    api_key=TIMELY_API_KEY,
-    timeout=40.0,
-    max_retries=2,
-)
+_anthropic_kwargs = dict(api_key=LLM_API_KEY, timeout=40.0, max_retries=2)
+if LLM_BASE_URL:
+    _anthropic_kwargs["base_url"] = LLM_BASE_URL
+_anthropic_client = anthropic.Anthropic(**_anthropic_kwargs)
 
 
 class _LLMResponse:
@@ -173,8 +182,31 @@ class _LLMModels:
         )
         if config.get('system_instruction'):
             kwargs['system'] = config['system_instruction']
-        kwargs.pop('temperature', None)
-        resp = _anthropic_client.messages.create(**kwargs)
+        _candidates = [kwargs['model']]
+        for _m in ("claude-sonnet-4-5", "claude-sonnet-4-6", "claude-haiku-4-5"):
+            if _m not in _candidates:
+                _candidates.append(_m)
+        resp = None
+        _last_err = None
+        for _m in _candidates:
+            kwargs['model'] = _m
+            try:
+                try:
+                    resp = _anthropic_client.messages.create(**kwargs)
+                except TypeError as _te:
+                    # 설치된 anthropic SDK 버전이 temperature 인자를 받지 않는 경우 → 빼고 재호출
+                    if 'temperature' in str(_te) and 'temperature' in kwargs:
+                        kwargs.pop('temperature', None)
+                        resp = _anthropic_client.messages.create(**kwargs)
+                    else:
+                        raise
+                break
+            except (anthropic.NotFoundError, anthropic.PermissionDeniedError) as _e:
+                _last_err = _e          # 모델명 오류·권한 없음 → 다음 모델 시도
+                print(f"[LLM] 모델 {_m} 사용 불가: {_e}")
+                continue
+        if resp is None:
+            raise _last_err
         text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         return _LLMResponse(text)
 
@@ -3785,6 +3817,10 @@ def generate_ai_response(user_input, chat_history, data_dict):
         return formatted_response, "AI_RESPONSE"
         
     except Exception as e:
+        import traceback
+        print("[AI ERROR]", repr(e))
+        print(traceback.format_exc())
+        st.session_state["last_ai_error"] = f"{type(e).__name__}: {e}"
         # 제도명이 있으면 교육학사혁신팀 안내, 없으면 범위 외
         if program_type and program_type not in ['학사제도']:
             _prog_display = program_type if program_type != '다전공' else '다전공 제도'
@@ -4341,6 +4377,22 @@ def main():
         </div>
         """, unsafe_allow_html=True)
         
+        # 🔧 Claude 연결 진단 (secrets에 ADMIN_DEBUG = true 일 때만 표시)
+        if st.secrets.get("ADMIN_DEBUG", False):
+            with st.expander("🔧 Claude 연결 진단", expanded=False):
+                st.caption(f"연결: {LLM_PROVIDER} / {TIMELY_CLAUDE_BASE_URL}")
+                st.caption(f"모델: {MODEL_MAIN} / {MODEL_FAST}")
+                if st.button("연결 테스트", key="llm_ping"):
+                    try:
+                        _r = client.models.generate_content(
+                            model="x", contents="한 단어로만 답하세요: 안녕",
+                            config={"temperature": 0, "max_output_tokens": 300})
+                        st.success(f"성공: {_r.text[:80]}")
+                    except Exception as _e:
+                        st.error(f"{type(_e).__name__}: {_e}")
+                if st.session_state.get("last_ai_error"):
+                    st.warning("마지막 AI 오류: " + st.session_state["last_ai_error"])
+
         # Powered by 정보
         st.markdown("""
         <div style="text-align: left; padding: 8px 0;">
