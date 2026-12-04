@@ -5,9 +5,9 @@
 
 # 공통 문의 메시지
 contact:
-  default: "📞 문의: 전공 사무실 또는 학사지원팀 031-670-5035로 연락주시면 보다 상세한 정보를 안내 받을 수 있습니다."
-  short: "📞 학사지원팀: 031-670-5035"
-  academic_office: "학사지원팀 031-670-5035"
+  default: "📞 문의: 전공 사무실 또는 교육학사혁신팀 031-670-5035로 연락주시면 보다 상세한 정보를 안내 받을 수 있습니다."
+  short: "📞 교육학사혁신팀: 031-670-5035"
+  academic_office: "교육학사혁신팀 031-670-5035"
 
 # 에러 메시지
 errors:
@@ -28,7 +28,7 @@ application_period:
 
 # 링크
 links:
-  academic_notice: "https://www.hknu.ac.kr/bbs/kor/70/94454/artclView.do?layout=unknown"
+  academic_notice: "https://www.hknu.ac.kr/bbs/kor/70/100446/artclView.do?layout=unknown"
   academic_notice_text: "홈페이지 학사공지"
 
 # 인사말
@@ -65,7 +65,7 @@ recommendation:
 
 # 교과목 안내
 courses:
-  title_format: "📚 ({program_type}) {major} 편성 교과목(2025학년도 교육과정 기준) 안내"
+  title_format: "📚 ({program_type}) {major} 편성 교과목(2026학년도 교육과정 기준) 안내"
   no_data: "교과목 데이터가 없습니다."
 
 # UI 라벨
