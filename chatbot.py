@@ -3759,9 +3759,9 @@ def generate_ai_response(user_input, chat_history, data_dict):
         # 태그 처리: [범위외] → 안내 카드, [확인필요] → 답변은 보여주되 로그에 남김
         if ai_response.startswith("[범위외]"):
             return _scope_response()
-        needs_check = ai_response.startswith("[확인필요]")
+        needs_check = "[확인필요]" in ai_response
         if needs_check:
-            ai_response = ai_response.replace("[확인필요]", "", 1).strip()
+            ai_response = ai_response.replace("[확인필요]", "").strip()
             log_failed_to_sheets(
                 st.session_state.get('session_id', 'unknown'),
                 original_input, ai_response, "근거 자료 부족 - Claude가 문의 안내로 답변"
