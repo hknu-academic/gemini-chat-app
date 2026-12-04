@@ -3022,7 +3022,7 @@ def _bigrams(text):
     return {t[i:i+2] for i in range(len(t) - 1)} if len(t) > 1 else set()
 
 
-def _build_faq_evidence(faq_df, query, full_limit=30000, top_n=15):
+def _build_faq_evidence(faq_df, query, full_limit=60000, top_n=15):
     """Claude에게 줄 FAQ 근거 자료 문자열을 만든다.
     - FAQ 전체가 full_limit 글자 이하이면 전부 제공 (검색 누락 방지)
     - 더 크면 질문과 글자 겹침이 큰 상위 top_n개만 제공
