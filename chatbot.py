@@ -134,15 +134,15 @@ except ImportError:
 #   - GEMINI_API_KEY 는 Semantic Router 임베딩 전용으로만 사용한다.
 # ============================================================
 TIMELY_API_KEY = st.secrets.get("TIMELY_API_KEY", "")
-if not TIMELY_API_KEY: 
-    st.error("⚠️ TIMELY_API_KEY가 설정되지 않았습니다!")
+if not TIMELY_API_KEY:
+    st.error("⚠️ TIMELY_API_KEY가 설정되지 않았습니다! (Streamlit Cloud → Settings → Secrets 확인)")
     st.stop()
 
 TIMELY_CLAUDE_BASE_URL = st.secrets.get(
     "TIMELY_CLAUDE_BASE_URL",
     "https://hello.timelyai.io/api/v2/chat/direct/anthropic",   # 끝에 /v1 붙이지 않음
 )
-MODEL_MAIN = st.secrets.get("CLAUDE_MODEL_MAIN", "claude-sonnet-5-5")   # 답변 생성용
+MODEL_MAIN = st.secrets.get("CLAUDE_MODEL_MAIN", "claude-sonnet-4-6")   # 답변 생성용
 MODEL_FAST = st.secrets.get("CLAUDE_MODEL_FAST", "claude-haiku-4-5")    # 의도 분류·질문 보완용
 
 _anthropic_client = anthropic.Anthropic(
@@ -2984,6 +2984,54 @@ def save_previous_question(user_input):
     
     st.session_state.previous_question = user_input
     
+def _bigrams(text):
+    t = re.sub(r'\s+', '', str(text).lower())
+    return {t[i:i+2] for i in range(len(t) - 1)} if len(t) > 1 else set()
+
+
+def _build_faq_evidence(faq_df, query, full_limit=30000, top_n=15):
+    """Claude에게 줄 FAQ 근거 자료 문자열을 만든다.
+    - FAQ 전체가 full_limit 글자 이하이면 전부 제공 (검색 누락 방지)
+    - 더 크면 질문과 글자 겹침이 큰 상위 top_n개만 제공
+    """
+    if faq_df is None or len(faq_df) == 0:
+        return "(FAQ 없음)"
+
+    rows = []
+    for _, r in faq_df.iterrows():
+        text = f"[{r.get('program', '')} / {r.get('intent', '')}] {r.get('answer', '')}"
+        rows.append((r, text))
+
+    total_len = sum(len(t) for _, t in rows)
+    if total_len <= full_limit:
+        chosen = [t for _, t in rows]
+    else:
+        qb = _bigrams(query)
+        scored = []
+        for r, text in rows:
+            hay = f"{r.get('program', '')} {r.get('intent', '')} {r.get('keyword', '')} {r.get('answer', '')}"
+            hb = _bigrams(hay)
+            score = len(qb & hb) / (len(qb) + 1)
+            scored.append((score, text))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        chosen = [t for _, t in scored[:top_n]]
+    return "\n---\n".join(chosen)
+
+
+def _format_recent_history(chat_history, max_turns=4):
+    """최근 대화를 간단한 텍스트로 변환 (HTML 제거)"""
+    if not chat_history:
+        return "(없음)"
+    lines = []
+    for m in chat_history[-max_turns * 2:]:
+        role = "학생" if m.get("role") == "user" else "챗봇"
+        content = re.sub(r'<[^>]+>', ' ', str(m.get("content", "")))
+        content = re.sub(r'\s+', ' ', content).strip()[:300]
+        if content:
+            lines.append(f"{role}: {content}")
+    return "\n".join(lines) if lines else "(없음)"
+
+
 def generate_ai_response(user_input, chat_history, data_dict):
     """
     통합 응답 생성 함수
@@ -3583,9 +3631,10 @@ def generate_ai_response(user_input, chat_history, data_dict):
     if has_multi_major_context and not program_type:
         program_type = '다전공'
 
-    # 🔧 제도명도 전공명도 학사제도 키워드도 다전공 맥락도 없으면 → 재질문 유도
-    if not has_program_keyword and not has_specific_major and not has_academic_keyword and not has_multi_major_context:
-        debug_print("[DEBUG] ⚠️ 제도/전공 키워드 없음 - 재질문 유도")
+    # 🔧 키워드가 하나도 없어도 바로 거절하지 않고 Claude가 범위 내/외를 판단한다.
+    #    Claude가 [범위외]로 판단한 경우에만 아래 안내 카드를 보여준다.
+    def _scope_response():
+        debug_print("[DEBUG] ⚠️ 범위 외 질문 - 안내 카드")
         response = create_header_card("이 챗봇은 다전공·유연학사 제도 전용이에요", "📋", "#f39c12")
         response += """
 <div style="background: white; border-radius: 12px; padding: 16px; margin: 12px 0; border-left: 4px solid #f39c12;">
@@ -3619,99 +3668,72 @@ def generate_ai_response(user_input, chat_history, data_dict):
         )
         return response, "NEED_CLARIFICATION"
     
-    # 6. AI Fallback - 제도/전공이 명확한 경우에만 실행
+    # 6. AI Fallback - Claude Sonnet이 FAQ·제도 정보를 근거로 직접 답변
     try:
-        # 관련 FAQ 찾기
-        related_faqs = []
-    
-        for _, row in faq_df.iterrows():
-            program = str(row.get('program', '')).replace(' ', '')
-            keywords = str(row.get('keyword', '')).split(',')
-        
-            # 프로그램명이나 키워드가 질문에 포함되면
-            if program in user_clean:
-                keyword_match = any(kw.strip().replace(' ', '').lower() in user_clean 
-                                for kw in keywords if kw.strip())
-                if keyword_match:
-                    related_faqs.append(row)
-    
-        # 키워드 매칭이 없으면 질문에 언급된 제도의 FAQ를 근거로 제공
-        if not related_faqs:
-            for _, row in faq_df.iterrows():
-                program = str(row.get('program', '')).replace(' ', '')
-                if program and program in user_clean:
-                    related_faqs.append(row)
+        # (1) 근거 자료: FAQ 전체(작으면) 또는 질문과 가장 관련 높은 FAQ
+        faq_context = _build_faq_evidence(faq_df, user_input)
 
-        # FAQ 컨텍스트 생성
-        faq_context = ""
-        if related_faqs:
-            faq_context = "\n\n[참고 FAQ 정보]\n"
-            for faq in related_faqs[:8]:
-                faq_context += f"""
-    **{faq.get('program', '')} - {faq.get('intent', '')}**
-    {faq.get('answer', '')}
-    ---
-    """
-    
-        # 프로그램 정보 컨텍스트 생성
+        # (2) 제도 요약 정보
         context_parts = []
         programs = data_dict.get('programs', {})
-
         if programs:
             for prog_name, prog_info in programs.items():
-                context_parts.append(f"[{prog_name}]\n- 설명: {prog_info.get('description', '')}\n- 이수학점: {prog_info.get('credits_multi', '')}\n- 신청자격: {prog_info.get('qualification', '')}")
-    
+                context_parts.append(
+                    f"[{prog_name}]\n- 설명: {prog_info.get('description', '')}\n"
+                    f"- 이수학점: {prog_info.get('credits_multi', '')}\n"
+                    f"- 신청자격: {prog_info.get('qualification', '')}"
+                )
         context = "\n\n".join(context_parts)
-    
-        # AI 프롬프트
-        prompt = f"""당신은 한경국립대학교 다전공 안내 AI챗봇입니다.
 
-[중요 지침]
-- 반드시 아래 제공된 정보 내에서만 답변하세요
-- 제공된 정보에 없는 내용은 "정확한 정보는 교육학사혁신팀(031-670-5035)에 문의해주세요"라고 안내하세요
-- 추측하거나 만들어내지 마세요
-- URL 작성 시 마크다운 서식(**, __, *, _)으로 감싸지 마세요. URL은 그대로 작성하세요.
+        # (3) 직전 대화 (후속 질문 이해용)
+        history_text = _format_recent_history(chat_history)
 
-[프로그램 정보]
+        prompt = f"""당신은 한경국립대학교 다전공·유연학사 제도 안내 AI챗봇입니다.
+학생의 질문이 평소와 다른 표현이어도 의도를 파악해, 아래 [근거 자료]를 바탕으로 최대한 도움이 되게 답변하세요.
+
+[답변 원칙]
+1. 날짜, 기간, 학점, 자격, 금액, 전화번호, URL, 서류명은 [근거 자료]에 있는 그대로만 사용하세요. 없는 사실은 절대 지어내지 마세요.
+2. 근거 자료에 직접 답이 있으면 질문에 필요한 부분만 골라 간결하게 답하세요.
+3. 근거 자료에 일부만 있으면 아는 부분은 답하고, 나머지는 교육학사혁신팀(031-670-5035) 또는 학사공지({ACADEMIC_NOTICE_URL}) 확인을 안내하세요.
+4. 근거 자료에 관련 내용이 전혀 없으면 첫 줄에 [확인필요]만 쓰고 다음 줄부터, 어디에 문의하면 되는지(교육학사혁신팀, 학사공지)를 친절히 안내하세요.
+5. 다전공·유연학사·학사제도와 전혀 무관한 질문(기숙사, 도서관, 잡담 등)이면 다른 말 없이 [범위외]만 출력하세요.
+6. "~합니다/~해요" 등 정중한 존댓말, 이모지는 적당히(📅 📋 ✅ 등) 사용하세요.
+7. 마크다운(#, **, 표, 번호 목록 기호)은 쓰지 말고 일반 문장과 줄바꿈으로만 작성하세요. URL은 서식 없이 그대로 쓰세요.
+
+[제도 요약]
 {context}
 
+[근거 자료 - FAQ]
 {faq_context}
+
+[이전 대화]
+{history_text}
 
 [현재 학생 질문]
 {user_input}
-
-[답변 지침]
-1. 위 정보에 답이 있으면 그 내용을 기반으로 답변
-2. 위 정보에 답이 없으면 교육학사혁신팀 문의 안내
-3. "~합니다" 등 정중한 종결어미 사용
-4. 핵심 정보를 간결하게 전달
-5. 이모지 적절히 사용 (📅, 📋, ✅ 등)
-6. 학사공지 확인 안내: {ACADEMIC_NOTICE_URL}
-7. URL은 마크다운 볼드(**나 __)로 감싸지 말고 그대로 작성
-8. 질문과 직접 관련된 내용만 골라 답하고, 관련 없는 정보는 넣지 않기
-9. 마크다운 서식(#, **, 표, 번호 목록 기호)은 쓰지 말고 일반 문장·이모지·줄바꿈으로만 작성
 """
-        
+
         response = client.models.generate_content(
-            model='gemini-2.0-flash-exp',
+            model='claude-sonnet',
             contents=prompt,
-            config={'temperature': 0.3, 'max_output_tokens': 1000}  # 🔧 temperature 낮춤
+            config={'temperature': 0.3, 'max_output_tokens': 1200}
         )
-        
-        ai_response = response.text.strip()
-        
-        # 🔧 수정: 더 엄격한 답변 검증
-        failure_keywords = ['잘 모르겠', '확인할 수 없', '정보가 없습니다']
-        is_failed = len(ai_response) < 10 or any(kw in ai_response for kw in failure_keywords)
-        
-        # 🔧 추가: AI가 엉뚱한 전공명을 생성했는지 검증
-        # 응답에 질문에 없는 전공명이 있으면 실패로 처리
-        suspicious_patterns = []  # Claude 교체 후 하드코딩 차단 비활성화
-        for pattern in suspicious_patterns:
-            if pattern in ai_response and pattern not in user_input:
-                debug_print(f"[DEBUG] ⚠️ AI가 엉뚱한 전공 '{pattern}' 생성 - 차단")
-                is_failed = True
-                break
+
+        ai_response = (response.text or "").strip()
+
+        # 태그 처리: [범위외] → 안내 카드, [확인필요] → 답변은 보여주되 로그에 남김
+        if ai_response.startswith("[범위외]"):
+            return _scope_response()
+        needs_check = ai_response.startswith("[확인필요]")
+        if needs_check:
+            ai_response = ai_response.replace("[확인필요]", "", 1).strip()
+            log_failed_to_sheets(
+                st.session_state.get('session_id', 'unknown'),
+                original_input, ai_response, "근거 자료 부족 - Claude가 문의 안내로 답변"
+            )
+
+        # 실제로 답변이 비었을 때만 실패 처리 (문구 매칭으로 정상 답변을 버리지 않음)
+        is_failed = len(ai_response) < 10
         
         if is_failed:
             log_failed_to_sheets(
@@ -3755,7 +3777,7 @@ def generate_ai_response(user_input, chat_history, data_dict):
         
         log_to_sheets(
             st.session_state.get('session_id', 'unknown'),
-            original_input, formatted_response, 'ai', 
+            original_input, formatted_response, 'ai_needs_check' if needs_check else 'ai', 
             time.time() - start_time,
             st.session_state.get('page', 'AI챗봇 상담')
         )
