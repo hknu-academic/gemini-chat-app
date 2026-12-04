@@ -1446,7 +1446,7 @@ def search_faq_mapping(user_input, faq_df):
     if detected_program == "학사제도":
         program_faq = faq_df[faq_df['program'] == '학사제도']
     elif detected_program == "유연학사제도":
-        program_faq = faq_df[faq_df['program'] == '유연학사제도']
+        program_faq = faq_df[faq_df['program'].isin(['유연학사제도', '다전공'])]
     elif detected_program in ['소단위전공과정', '마이크로디그리']:
         _search_progs = ['소단위전공과정', '마이크로디그리', '다전공'] + _secondary
         if _include_haksa:
